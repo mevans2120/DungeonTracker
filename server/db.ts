@@ -1,12 +1,7 @@
 import { config } from "dotenv";
 config(); // Load environment variables from .env file
 
-import { Pool, neonConfig } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-serverless';
-import ws from "ws";
 import * as schema from "@shared/schema";
-
-neonConfig.webSocketConstructor = ws;
 
 if (!process.env.DATABASE_URL) {
   throw new Error(
@@ -14,5 +9,29 @@ if (!process.env.DATABASE_URL) {
   );
 }
 
-export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-export const db = drizzle({ client: pool, schema });
+// Use different drivers based on environment
+// Neon serverless for production (Vercel), standard pg for local Docker
+const isNeonDatabase = process.env.DATABASE_URL.includes('neon.tech');
+
+let pool: any;
+let db: any;
+
+if (isNeonDatabase) {
+  // Neon serverless (for Vercel/production)
+  const { Pool: NeonPool, neonConfig } = await import('@neondatabase/serverless');
+  const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
+  const ws = await import('ws');
+
+  neonConfig.webSocketConstructor = ws.default;
+  pool = new NeonPool({ connectionString: process.env.DATABASE_URL });
+  db = neonDrizzle({ client: pool, schema });
+} else {
+  // Standard PostgreSQL (for local Docker)
+  const pg = await import('pg');
+  const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
+
+  pool = new pg.default.Pool({ connectionString: process.env.DATABASE_URL });
+  db = pgDrizzle({ client: pool, schema });
+}
+
+export { pool, db };

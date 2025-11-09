@@ -1,0 +1,132 @@
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: dungeontracker-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dungeontracker_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dungeontracker_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-dungeontracker}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dungeontracker_user}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - app-network
+
+  # Fullstack Development Server (Express + Vite)
+  # Note: This monorepo serves both API and frontend from one server
+  dev:
+    build:
+      context: ..
+      dockerfile: .figma-docker/Dockerfile.dev
+    container_name: dungeontracker-dev
+    working_dir: /app
+    ports:
+      - "${VITE_PORT:-5173}:5173"
+    volumes:
+      - ..:/app
+      - /app/node_modules
+      - node_modules:/app/node_modules
+    environment:
+      - NODE_ENV=development
+      - DATABASE_URL=${DATABASE_URL:-postgresql://dungeontracker_user:dungeontracker_pass@postgres:5432/dungeontracker}
+      - PORT=5173
+      - HOST=0.0.0.0
+      - CHOKIDAR_USEPOLLING=true
+      - NODE_OPTIONS=--max-old-space-size=4096
+    command: sh -c "npm run db:push && npm run dev"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5173"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - app-network
+
+  # Production Frontend (Nginx)
+  app-prod:
+    build:
+      context: ..
+      dockerfile: .figma-docker/Dockerfile.prod
+      target: production
+      args:
+        - NODE_ENV=production
+    container_name: dungeontracker-frontend-prod
+    ports:
+      - "${PROD_PORT:-8080}:80"
+    environment:
+      - NODE_ENV=production
+      - VITE_API_URL=http://localhost:${API_PROD_PORT:-5001}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - app-network
+    profiles:
+      - production
+
+  # Production API
+  api-prod:
+    build:
+      context: ..
+      dockerfile: .figma-docker/Dockerfile.api
+    container_name: dungeontracker-api-prod
+    ports:
+      - "${API_PROD_PORT:-5001}:5000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=${DATABASE_URL:-postgresql://dungeontracker_user:dungeontracker_pass@postgres:5432/dungeontracker}
+      - PORT=5000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - app-network
+    profiles:
+      - production
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+volumes:
+  postgres_data:
+    driver: local
+  node_modules:
+    driver: local
+
+networks:
+  app-network:
+    driver: bridge
+    name: dungeontracker-network
